@@ -5,7 +5,7 @@
 # notices that must travel with them, from that release.
 id = "doom"
 name = "Doom: the 2026 field"
-version = "0.1.0"
+version = "0.1.1"
 kind = "game"
 # The first raptaboard with tab plugins, sound streams and plugin storage.
 min_app = "0.4.0"
@@ -44,7 +44,7 @@ file = "doom.wasm"
 # Built and released by raptaboard-doom.
 [[source]]
 repo = "tuffinmuffin/raptaboard-doom"
-tag = "v0.1.0"
+tag = "v0.1.1"
 files = [
     "doom.wasm", "doom.toml",
     "freedoom2.wad", "frc2026.wad", "robots.wad", "face.wad", "splash.rgba",
