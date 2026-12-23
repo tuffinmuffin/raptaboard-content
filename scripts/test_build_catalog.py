@@ -3,6 +3,7 @@
 Tests written by Claude.
 """
 
+import bz2
 import hashlib
 import json
 import sys
@@ -355,6 +356,116 @@ class Sources(unittest.TestCase):
         self.assertEqual(
             bc.sums("abc  a.wasm\nDEF *b.toml\n\nbad\n"), {"a.wasm": "abc", "b.toml": "def"}
         )
+
+
+LIBRARY = b"a decoder's library " * 20
+PACKED = bz2.compress(LIBRARY)
+MAKER = "https://maker.example/a.dll.bz2"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+DECODER = f"""
+id = "dec"
+name = "Decoder"
+version = "1.0.0"
+min_app = "0.7.0"
+summary = "A decoder."
+license = "Its maker's"
+credits = "Its maker's terms."
+
+[[decoder]]
+name = "h264"
+file = "a.dll"
+
+[[decoder]]
+name = "h264"
+file = "b.so"
+
+[[download]]
+path = "a.dll"
+url = "{MAKER}"
+size = {len(PACKED)}
+sha256 = "{sha(PACKED)}"
+only = {{ os = "windows", arch = "x86_64" }}
+unpack = {{ as = "bz2", size = {len(LIBRARY)}, sha256 = "{sha(LIBRARY)}" }}
+
+[[download]]
+path = "b.so"
+url = "https://maker.example/b.so"
+size = {len(LIBRARY)}
+sha256 = "{sha(LIBRARY)}"
+"""
+
+
+class Downloads(unittest.TestCase):
+    """Files that stay on their maker's server."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.packs = Path(self.tmp.name) / "packs"
+        self.cache = Path(self.tmp.name) / "cache"
+        self.web = {MAKER: PACKED, "https://maker.example/b.so": LIBRARY}
+        self.asked: list[str] = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fetch(self, url: str) -> bytes:
+        self.asked.append(url)
+        return self.web[url]
+
+    def load(self, toml=DECODER):
+        folder = self.packs / "dec"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "pack.toml").write_text(toml)
+        return bc.load_pack(folder, self.fetch, self.cache)
+
+    def fails(self, message, old, new):
+        self.assertIn(old, DECODER)
+        with self.assertRaisesRegex(bc.PackError, message):
+            self.load(DECODER.replace(old, new))
+
+    def test_the_catalog_points_at_the_maker_and_publishes_nothing_of_theirs(self):
+        self.load()
+        out = Path(self.tmp.name) / "dist"
+        cat = bc.build(self.packs, out, "v9", fetch=self.fetch, cache=self.cache)
+        self.assertEqual([p.name for p in out.iterdir()], ["catalog.json"])
+        pack = cat["packs"][0]
+        self.assertEqual(
+            pack["decoders"], [{"name": "h264", "file": "a.dll"}, {"name": "h264", "file": "b.so"}]
+        )
+        a, b = pack["files"]
+        self.assertEqual((a["path"], a["url"], a["size"]), ("a.dll", MAKER, len(PACKED)))
+        self.assertEqual(a["only"], {"os": "windows", "arch": "x86_64"})
+        self.assertEqual(
+            a["unpack"], {"as": "bz2", "size": len(LIBRARY), "sha256": sha(LIBRARY)}
+        )
+        self.assertNotIn("only", b)
+        # Downloaded once, then kept.
+        self.assertEqual(len(self.asked), 2)
+
+    def test_what_comes_must_match(self):
+        self.web[MAKER] = PACKED + b"!"
+        with self.assertRaisesRegex(bc.PackError, "doesn't match"):
+            self.load()
+
+    def test_what_it_unpacks_to_must_match(self):
+        self.fails("unpacks to something other", f"size = {len(LIBRARY)}, sha256", "size = 5, sha256")
+        self.fails("isn't bz2", MAKER + f'"\nsize = {len(PACKED)}\nsha256 = "{sha(PACKED)}',
+                   "https://maker.example/b.so" + f'"\nsize = {len(LIBRARY)}\nsha256 = "{sha(LIBRARY)}')
+
+    def test_a_download_must_be_sound(self):
+        self.fails("https://", "https://maker.example/b.so", "http://maker.example/b.so")
+        self.fails("file name", 'path = "b.so"', 'path = "../b.so"')
+        self.fails("only is", 'os = "windows"', 'os = "beos"')
+        self.fails("unpack is", 'as = "bz2"', 'as = "zip"')
+        self.fails("is there twice", 'path = "b.so"', 'path = "a.dll"')
+        self.fails("has no", 'path = "b.so"', 'path = "b.so"\nnote = "x"')
+        self.fails("a \\[\\[decoder", 'name = "h264"', 'name = "h265"')
+        self.fails("aren't there", 'file = "b.so"', 'file = "c.so"')
 
 
 if __name__ == "__main__":
