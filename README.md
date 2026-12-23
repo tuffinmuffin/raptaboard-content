@@ -19,9 +19,9 @@ Each folder in [packs/](packs/) is a pack: a `pack.toml` and its files (no subfo
   with) are versions like `1.0.0`. Raise `version` whenever a file changes, so raptaboard
   offers the update.
 - What it holds is its sections, mixed as needed: `[[sound]]` (the `name` raptaboard shows and
-  its `file`), `[[image]]`, `[[field]]`, `[[plugin]]` and `[[layout]]` (a `file`, and a `name`
+  its `file`), `[[image]]`, `[[field]]`, `[[plugin]]`, `[[layout]]` and `[[decoder]]` (a `file`, and a `name`
   if not the file's), and `files` for other data they read. A sound may have a new name or a built-in one's (`fire 1`), which it then replaces;
-  where packs share a name, the newest install wins. raptaboard uses sounds and plugins so far;
+  where packs share a name, the newest install wins. raptaboard uses sounds, plugins and decoders so far;
   the other sections are for what comes next. `kind` is an optional label.
 - A `[[plugin]]`'s `file` is its WebAssembly component (`alerts.wasm`); its manifest, raptaboard's
   `plugin.toml`, sits beside it named for it (`alerts.toml`). The catalog gives each plugin its
@@ -40,6 +40,14 @@ Each folder in [packs/](packs/) is a pack: a `pack.toml` and its files (no subfo
   releases and [packs/doom](packs/doom/) the game from
   [raptaboard-doom](https://github.com/tuffinmuffin/raptaboard-doom)'s. To update one, change its
   `tag` and raise the pack's `version`.
+- A file that may only come from its maker's own server is a `[[download]]`: its `path` (its name
+  once installed), `url` (https), `size` and `sha256`, with `only` (`os` and `arch`) if it's for one
+  kind of computer, and `unpack` (`as = "bz2"`, `size`, `sha256`) if it's compressed. Building the
+  catalog downloads it to check it, but never publishes it: raptaboard gets it from that address,
+  and names the server before installing. [packs/openh264](packs/openh264/) does this for Cisco's
+  H.264 decoder, whose license needs it: a `[[decoder]]` for each kind of computer, each a
+  `[[download]]`. Set `min_app` to 0.7.0 or later. **Never put Cisco's files in this repository or
+  its releases.**
 - `license` is one line; `credits` is the full text raptaboard shows before installing.
 - `suggested = true` ticks the pack in the list raptaboard offers when it first starts.
 

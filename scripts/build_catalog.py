@@ -18,9 +18,16 @@ like a file of the pack's own, and listed with its URL there. A tag with a
 `-` (`v3-pre.1`) builds a pre-release catalog, which may use pre-release
 sources (`v0.1.0-pre.2`); a release catalog (`v3`) may not.
 
+A file may also stay on its maker's own server ([[download]]: `path`, `url`,
+`size`, `sha256`, and if they apply `only`, the computers it's for, and
+`unpack`, how it's compressed): it's downloaded here to check it, never
+published, and listed with that URL. That's for files that may only be
+downloaded from their maker, such as Cisco's video decoder.
+
 A pack holds sections, mixed as needed: [[sound]] (name and file; a
 built-in sound's name replaces it in raptaboard), [[image]], [[field]],
-[[plugin]] and [[layout]] (file, optional name). `kind` is an optional label.
+[[plugin]], [[layout]] (file, optional name) and [[decoder]] (a video decoder's
+library for one kind of computer; its name, "h264", may repeat). `kind` is an optional label.
 
 A [[plugin]]'s file is its WebAssembly component (`alerts.wasm`); its
 manifest, raptaboard's plugin.toml, sits beside it named for it
@@ -35,6 +42,7 @@ The catalog format (`format` 1) is read by raptaboard
 from __future__ import annotations
 
 import argparse
+import bz2
 import hashlib
 import json
 import re
@@ -57,6 +65,7 @@ SECTIONS = {
     "field": ("fields", {".json"}),
     "plugin": ("plugins", {".wasm"}),
     "layout": ("layouts", {".json"}),
+    "decoder": ("decoders", {".dll", ".dylib", ".so"}),
 }
 ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -66,6 +75,10 @@ PERMISSIONS = ["publish", "sound", "background", "storage"]
 # Another repository's release a pack takes files from.
 SOURCE_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SOURCE_TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# A file on its maker's own server ([[download]]), and the computers one is for.
+HTTPS_URL = re.compile(r"^https://[A-Za-z0-9.-]+/[^\s]+$")
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+SYSTEMS = {"os": ["windows", "macos", "linux"], "arch": ["x86_64", "aarch64"]}
 # Where downloaded source files are kept between runs.
 CACHE = ROOT / ".cache"
 # The largest file downloaded (raptaboard's own limit for a pack file).
@@ -145,6 +158,66 @@ def fetch_source(source: dict, where: str, fetch: Fetch, cache: Path) -> dict[st
             path.write_bytes(data)
         out[name] = (path, release_url(repo, tag, name))
     return out
+
+
+def is_size(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def fetch_download(item: dict, where: str, fetch: Fetch, cache: Path) -> tuple[str, dict]:
+    """A [[download]]'s name and catalog entry, once its file (downloaded, or
+    found in `cache`) and what it unpacks to match their sizes and checksums."""
+    if unknown := sorted(set(item) - {"path", "url", "size", "sha256", "only", "unpack"}):
+        raise PackError(f"{where}: a [[download]] has no {unknown}")
+    path, url, size, sha = (item.get(k) for k in ("path", "url", "size", "sha256"))
+    if not isinstance(path, str) or not FILE.match(path):
+        raise PackError(f"{where}: a [[download]]'s path is a file name: letters, digits, . _ -")
+    if not isinstance(url, str) or not HTTPS_URL.match(url):
+        raise PackError(f"{where}: {path}: a [[download]]'s url is an https:// address")
+    if not is_size(size) or not isinstance(sha, str) or not SHA256.match(sha):
+        raise PackError(f"{where}: {path}: needs its size in bytes and its sha256")
+    if "only" in item:
+        only = item["only"]
+        if (
+            not isinstance(only, dict)
+            or set(only) != set(SYSTEMS)
+            or any(only[key] not in known for key, known in SYSTEMS.items())
+        ):
+            raise PackError(f"{where}: {path}: only is an os and an arch of {SYSTEMS}")
+    if "unpack" in item:
+        unpack = item["unpack"]
+        if (
+            not isinstance(unpack, dict)
+            or set(unpack) != {"as", "size", "sha256"}
+            or unpack["as"] != "bz2"
+            or not is_size(unpack["size"])
+            or not isinstance(unpack["sha256"], str)
+            or not SHA256.match(unpack["sha256"])
+        ):
+            raise PackError(f'{where}: {path}: unpack is as = "bz2", and the unpacked size and sha256')
+    kept = cache / "downloads" / sha
+    if kept.is_file() and hashlib.sha256(kept.read_bytes()).hexdigest() == sha:
+        data = kept.read_bytes()
+    else:
+        try:
+            data = fetch(url)
+        except PackError:
+            raise
+        except Exception as e:
+            raise PackError(f"{where}: couldn't download {url} ({e})") from e
+    if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+        raise PackError(f"{where}: {url} doesn't match its size and sha256")
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_bytes(data)
+    if "unpack" in item:
+        try:
+            whole = bz2.BZ2Decompressor().decompress(data, item["unpack"]["size"] + 1)
+        except OSError as e:
+            raise PackError(f"{where}: {url} isn't bz2 ({e})") from e
+        want = item["unpack"]
+        if len(whole) != want["size"] or hashlib.sha256(whole).hexdigest() != want["sha256"]:
+            raise PackError(f"{where}: {url} unpacks to something other than unpack says")
+    return path, dict(item)
 
 
 # What a plugin's manifest may ask for beyond the usual limits ([limits]),
@@ -257,6 +330,14 @@ def load_pack(folder: Path, fetch: Fetch = http_get, cache: Path = CACHE) -> dic
                 raise PackError(f"{where}: {name} is both the pack's own and a source's")
             paths[name] = path
             urls[name] = url
+    downloads: dict[str, dict] = {}
+    for item in pack.get("download", []):
+        if not isinstance(item, dict):
+            raise PackError(f"{where}: downloads are [[download]] tables")
+        name, entry = fetch_download(item, where, fetch, cache)
+        if name in paths or name in downloads:
+            raise PackError(f"{where}: {name} is there twice")
+        downloads[name] = entry
     used: set[str] = set()
     for section, (_, types) in SECTIONS.items():
         names: set[str] = set()
@@ -283,6 +364,11 @@ def load_pack(folder: Path, fetch: Fetch = http_get, cache: Path = CACHE) -> dic
                 item["needs"] = needs
                 used.add(manifest)
             label = name or file
+            if section == "decoder":
+                if name != "h264":
+                    raise PackError(f'{where}: a [[decoder]]\'s name is "h264"')
+                # One name for every kind of computer's; the files differ.
+                label = file
             if label in names:
                 raise PackError(f"{where}: two {section}s are named {label!r}")
             names.add(label)
@@ -291,16 +377,18 @@ def load_pack(folder: Path, fetch: Fetch = http_get, cache: Path = CACHE) -> dic
             used.add(file)
 
     listed = sorted(used | set(pack.get("files", [])))
-    if missing := sorted(set(listed) - set(paths)):
+    if missing := sorted(set(listed) - set(paths) - set(downloads)):
         raise PackError(f"{where}: lists files that aren't there: {missing}")
-    if extra := sorted(set(paths) - set(listed)):
+    if extra := sorted((set(paths) | set(downloads)) - set(listed)):
         raise PackError(f"{where}: has files it doesn't list (add them to files): {extra}")
     for name in listed:
         if not FILE.match(name):
             raise PackError(f"{where}: {name!r}: file names are letters, digits, . _ -")
 
     pack["files"] = [
-        {
+        downloads[name]
+        if name in downloads
+        else {
             "path": name,
             "size": paths[name].stat().st_size,
             "sha256": hashlib.sha256(paths[name].read_bytes()).hexdigest(),
