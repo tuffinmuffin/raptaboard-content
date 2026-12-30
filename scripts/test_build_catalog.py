@@ -6,6 +6,7 @@ Tests written by Claude.
 import bz2
 import hashlib
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -118,6 +119,23 @@ file = "match.json"
         self.assertIn("doom.toml", [f["path"] for f in pack["files"]])
         self.assertEqual(pack["layouts"], [{"name": "Match", "file": "match.json"}])
         self.assertEqual(pack["kind"], "sounds")
+
+    def test_a_fields_image_goes_with_it(self):
+        toml = GOOD + '\n[[field]]\nfile = "2027.json"\n'
+        field = """{"name": "New", "season": "2027",
+            "field-dimensions": {"length": 17, "width": 8}, "field-image": {"path": "2027.png"}}"""
+        texts = {"2027.json": field}
+        self.pack(toml=toml, files=("beep.mp3", "2027.png"), texts=texts)
+        [pack] = bc.catalog(bc.load_packs(self.packs), "v1")["packs"]
+        self.assertEqual(pack["fields"], [{"file": "2027.json"}])
+        self.assertIn("2027.png", [f["path"] for f in pack["files"]])
+
+    def test_a_field_needs_its_image_and_size(self):
+        toml = GOOD.replace('id = "beeps"', 'id = "f1"') + '\n[[field]]\nfile = "2027.json"\n'
+        field = '{"name": "New", "field-dimensions": {"length": 17, "width": 8}, "field-image": {"path": "a.png"}}'
+        self.fails("aren't there: ['a.png']", toml=toml, folder="f1", texts={"2027.json": field})
+        shutil.rmtree(self.packs / "f1")
+        self.fails("isn't a field", toml=toml, folder="f1", texts={"2027.json": "{}"})
 
     def test_a_section_takes_its_own_file_types(self):
         toml = GOOD + '\n[[plugin]]\nfile = "doom.mp3"\n'

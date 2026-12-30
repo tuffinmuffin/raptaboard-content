@@ -21,8 +21,12 @@ Each folder in [packs/](packs/) is a pack: a `pack.toml` and its files (no subfo
 - What it holds is its sections, mixed as needed: `[[sound]]` (the `name` raptaboard shows and
   its `file`), `[[image]]`, `[[field]]`, `[[plugin]]`, `[[layout]]` and `[[decoder]]` (a `file`, and a `name`
   if not the file's), and `files` for other data they read. A sound may have a new name or a built-in one's (`fire 1`), which it then replaces;
-  where packs share a name, the newest install wins. raptaboard uses sounds, plugins and decoders so far;
+  where packs share a name, the newest install wins. raptaboard uses sounds, plugins, decoders and fields so far;
   the other sections are for what comes next. `kind` is an optional label.
+- A `[[field]]`'s `file` is a WPILib field JSON, as in allwpilib's `fields` folder; the image it names goes in
+  the pack beside it. Its file name without `.json` is its id: one that raptaboard has built in
+  (`2026-rebuilt-welded`) is replaced. The newest `season` is the field widgets show unless one is picked.
+  Set `min_app` to 0.8.0 or later (the first raptaboard that uses fields from packs).
 - A `[[plugin]]`'s `file` is its WebAssembly component (`alerts.wasm`); its manifest, raptaboard's
   `plugin.toml`, sits beside it named for it (`alerts.toml`). The catalog gives each plugin its
   manifest's name and the permissions it asks for (sending values, sounds, running while its tab

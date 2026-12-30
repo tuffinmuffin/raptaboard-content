@@ -35,6 +35,9 @@ manifest, raptaboard's plugin.toml, sits beside it named for it
 permissions it asks for, which raptaboard shows before installing and holds
 the plugin to.
 
+A [[field]]'s file is a WPILib field JSON; the image it names goes in the
+pack beside it, and is listed with it.
+
 The catalog format (`format` 1) is read by raptaboard
 (crates/app/src/content.rs there); change both together.
 """
@@ -284,6 +287,30 @@ def plugin_manifest(
     return manifest, name, [p for p in PERMISSIONS if asked.get(p)], needs
 
 
+def field_image(paths: dict[str, Path], file: str, where: str) -> str | None:
+    """The image named by a pack's WPILib field JSON `file`, from the pack's
+    files (`paths`, by name); `None` if it names none."""
+    path = paths.get(file)
+    if path is None:
+        return None  # The check of the listed files says so.
+    try:
+        field = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise PackError(f"{where}: {file} isn't JSON: {e}") from e
+    size = field.get("field-dimensions") if isinstance(field, dict) else None
+    good = isinstance(size, dict) and all(
+        isinstance(size.get(k), int | float) and size[k] > 0 for k in ("length", "width")
+    )
+    if not good or not isinstance(field.get("name"), str):
+        raise PackError(f"{where}: {file} isn't a field: it needs a name and field-dimensions")
+    image = field.get("field-image")
+    if image is None:
+        return None
+    if not isinstance(image, dict) or not isinstance(image.get("path"), str):
+        raise PackError(f"{where}: {file}'s field-image needs a path")
+    return image["path"]
+
+
 def load_pack(folder: Path, fetch: Fetch = http_get, cache: Path = CACHE) -> dict:
     """The pack in `folder` (its pack.toml), checked, with its files' sizes
     and checksums under "files" (and the URL of each from a [[source]])."""
@@ -375,6 +402,8 @@ def load_pack(folder: Path, fetch: Fetch = http_get, cache: Path = CACHE) -> dic
             if Path(file).suffix.lower() not in types:
                 raise PackError(f"{where}: {file} isn't a {section} file ({sorted(types)})")
             used.add(file)
+            if section == "field" and (image := field_image(paths, file, where)):
+                used.add(image)
 
     listed = sorted(used | set(pack.get("files", [])))
     if missing := sorted(set(listed) - set(paths) - set(downloads)):
